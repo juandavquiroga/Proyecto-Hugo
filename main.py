@@ -1,31 +1,12 @@
 from telegram import Update
 from telegram.ext import ApplicationBuilder, CommandHandler, MessageHandler, ContextTypes, filters
 from datetime import datetime
-from dotenv import load_dotenv
-from openai import OpenAI
-from collections import defaultdict
 import random
-import os
-import sqlite3
 
-load_dotenv()
-
-TOKEN = os.getenv("TELEGRAM_TOKEN")
-client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
-
-conexion = sqlite3.connect("memoria.db")
-cursor = conexion.cursor()
-
-cursor.execute("""
-CREATE TABLE IF NOT EXISTS memoria (
-    usuario TEXT,
-    mensaje TEXT,
-    respuesta TEXT
-)
-""")
-conexion.commit()
-
-historial = defaultdict(list)
+from config import TELEGRAM_TOKEN, client
+from prompts import HUGO_PROMPT
+from tools import detectar_herramienta
+from memory import historial, agregar_usuario, agregar_respuesta, guardar_en_db
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -58,27 +39,6 @@ async def ayuda(update: Update, context: ContextTypes.DEFAULT_TYPE):
     )
 
 
-def detectar_herramienta(texto: str):
-    texto = texto.lower()
-
-    if "hora" in texto:
-        ahora = datetime.now().strftime("%H:%M:%S")
-        return f"🕒 La hora es {ahora}"
-
-    if "dado" in texto or "dados" in texto:
-        numero = random.randint(1, 6)
-        return f"🎲 Te salió un {numero}"
-
-    if "día es hoy" in texto or "dia es hoy" in texto or "fecha" in texto:
-        hoy = datetime.now().strftime("%d/%m/%Y")
-        return f"📅 Hoy es {hoy}"
-
-    if "mi id" in texto or "id de telegram" in texto:
-        return "ID"
-
-    return None
-
-
 async def responder_mensaje(update: Update, context: ContextTypes.DEFAULT_TYPE):
     texto = update.message.text
     usuario = update.effective_user.id
@@ -93,42 +53,21 @@ async def responder_mensaje(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text(resultado_herramienta)
         return
 
-    historial[usuario].append({
-        "role": "user",
-        "content": texto
-    })
+    agregar_usuario(usuario, texto)
 
     respuesta = client.responses.create(
         model="gpt-5.5",
-        instructions="""
-Eres Hugo Sánchez, el asistente personal de Juan.
-
-Responde siempre en español.
-No uses Markdown.
-No uses **, __, #, listas Markdown ni bloques de código.
-Escribe como si estuvieras enviando mensajes normales por Telegram.
-Sé claro, amable y natural.
-""",
+        instructions=HUGO_PROMPT,
         input=historial[usuario]
     )
 
     await update.message.reply_text(respuesta.output_text)
 
-    historial[usuario].append({
-        "role": "assistant",
-        "content": respuesta.output_text
-    })
-
-    historial[usuario] = historial[usuario][-20:]
-
-    cursor.execute(
-        "INSERT INTO memoria (usuario, mensaje, respuesta) VALUES (?, ?, ?)",
-        (str(usuario), texto, respuesta.output_text)
-    )
-    conexion.commit()
+    agregar_respuesta(usuario, respuesta.output_text)
+    guardar_en_db(usuario, texto, respuesta.output_text)
 
 
-app = ApplicationBuilder().token(TOKEN).build()
+app = ApplicationBuilder().token(TELEGRAM_TOKEN).build()
 
 app.add_handler(CommandHandler("start", start))
 app.add_handler(CommandHandler("hora", hora))
@@ -136,6 +75,6 @@ app.add_handler(CommandHandler("dado", dado))
 app.add_handler(CommandHandler("ayuda", ayuda))
 app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, responder_mensaje))
 
-print("🤖 Hugo Sánchez v2.0 con IA, memoria y herramientas iniciado...")
+print("🤖 Hugo Sánchez v3.0 modular iniciado...")
 
 app.run_polling()
